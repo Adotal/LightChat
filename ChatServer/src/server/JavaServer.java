@@ -6,7 +6,6 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -230,7 +229,7 @@ public class JavaServer {
         } finally {
             broadcastLock.unlock();
         }
-        ArrayList<User> allUsers;
+        List<User> allUsers;
         try {
             allUsers = new UserDAO().getAllUsers();
         } catch (Exception ex) {

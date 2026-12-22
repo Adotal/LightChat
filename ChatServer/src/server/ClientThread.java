@@ -191,7 +191,7 @@ public class ClientThread implements Runnable {
         }
     }
 
-    private void closeOutbox() {
+    private void stopOutbox() {
         outLock.lock();
         try {
             outboxOpen = false;
@@ -201,6 +201,10 @@ public class ClientThread implements Runnable {
         } finally {
             outLock.unlock();
         }
+    }
+
+    private void closeOutbox() {
+        stopOutbox();
         Thread writer = writerThread;
         if (writer != null) {
             writer.interrupt();
@@ -213,15 +217,7 @@ public class ClientThread implements Runnable {
             client.close();
         } catch (IOException ignored) {
         }
-        outLock.lock();
-        try {
-            outboxOpen = false;
-            outQueue.clear();
-            pendingUserList = null;
-            outAvailable.signalAll();
-        } finally {
-            outLock.unlock();
-        }
+        stopOutbox();
     }
 
     @Override
@@ -387,7 +383,7 @@ public class ClientThread implements Runnable {
                             String emailReq = rootNode.get("email").asText();
 
                             UserDAO userDAO = new UserDAO();
-                            ArrayList<User> activeUsers = userDAO.getAllUsersNotEmail(emailReq);
+                            List<User> activeUsers = userDAO.getAllUsersNotEmail(emailReq);
 
                             // Create the wrapper envelope JSON object 
                             ObjectNode response = mapper.createObjectNode();

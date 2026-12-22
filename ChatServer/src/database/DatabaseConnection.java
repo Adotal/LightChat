@@ -162,9 +162,11 @@ public final class DatabaseConnection {
         String user = props.getProperty("DB_USER", System.getenv("DB_USER"));
         String password = props.getProperty("DB_PASSWORD", System.getenv("DB_PASSWORD"));
 
-        int poolSize = parseInt(props.getProperty("DB_POOL_SIZE", System.getenv("DB_POOL_SIZE")),
+        int poolSize = (int) parseLong("DB_POOL_SIZE",
+                props.getProperty("DB_POOL_SIZE", System.getenv("DB_POOL_SIZE")),
                 DEFAULT_POOL_SIZE, 1, MAX_POOL_SIZE);
-        long borrowTimeoutMs = parseLong(props.getProperty("DB_POOL_TIMEOUT_MS", System.getenv("DB_POOL_TIMEOUT_MS")),
+        long borrowTimeoutMs = parseLong("DB_POOL_TIMEOUT_MS",
+                props.getProperty("DB_POOL_TIMEOUT_MS", System.getenv("DB_POOL_TIMEOUT_MS")),
                 DEFAULT_BORROW_TIMEOUT_MS, 100L, 60000L);
 
         if (url == null) {
@@ -173,20 +175,7 @@ public final class DatabaseConnection {
         return new Config(url, user, password, poolSize, borrowTimeoutMs);
     }
 
-    private static int parseInt(String value, int defaultValue, int min, int max) {
-        if (value == null || value.isBlank()) {
-            return defaultValue;
-        }
-        try {
-            int parsed = Integer.parseInt(value.trim());
-            return Math.max(min, Math.min(max, parsed));
-        } catch (NumberFormatException e) {
-            System.out.println("[INFO] Valor no válido para DB_POOL_SIZE ('" + value + "'), usando " + defaultValue);
-            return defaultValue;
-        }
-    }
-
-    private static long parseLong(String value, long defaultValue, long min, long max) {
+    private static long parseLong(String name, String value, long defaultValue, long min, long max) {
         if (value == null || value.isBlank()) {
             return defaultValue;
         }
@@ -194,7 +183,7 @@ public final class DatabaseConnection {
             long parsed = Long.parseLong(value.trim());
             return Math.max(min, Math.min(max, parsed));
         } catch (NumberFormatException e) {
-            System.out.println("[INFO] Valor no válido para DB_POOL_TIMEOUT_MS ('" + value + "'), usando " + defaultValue);
+            System.out.println("[INFO] Valor no válido para " + name + " ('" + value + "'), usando " + defaultValue);
             return defaultValue;
         }
     }
