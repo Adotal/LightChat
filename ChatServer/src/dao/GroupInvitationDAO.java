@@ -1,8 +1,6 @@
 package dao;
 
-import database.DatabaseConnection;
-import java.sql.*;
-import java.util.ArrayList;
+import database.Sql;
 import java.util.List;
 import model.Group;
 import model.GroupInvitation;
@@ -17,11 +15,7 @@ import model.User;
  *
  * @author adotal
  */
-public class GroupInvitationDAO extends DatabaseConnection {
-
-    public GroupInvitationDAO() {
-        super();
-    }
+public class GroupInvitationDAO {
 
     /** Crea una invitación PENDING (RQNF56). Evita duplicados. Devuelve su id o -1. */
     public int invite(int idGroup, int idInvited) {
@@ -31,35 +25,18 @@ public class GroupInvitationDAO extends DatabaseConnection {
             return -1;
         }
         String sql = "INSERT INTO group_invitations (id_group, id_invited, status) VALUES (?, ?, 'PENDING')";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+        return Sql.insert("GroupInvitationDAO", sql, ps -> {
             ps.setInt(1, idGroup);
             ps.setInt(2, idInvited);
-            ps.executeUpdate();
-            ResultSet keys = ps.getGeneratedKeys();
-            if (keys.next()) {
-                return keys.getInt(1);
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupInvitationDAO] Error al invitar: " + e.getMessage());
-        }
-        return -1;
+        });
     }
 
     public boolean invitationExists(int idGroup, int idInvited) {
         String sql = "SELECT COUNT(*) FROM group_invitations WHERE id_group = ? AND id_invited = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        return Sql.exists("GroupInvitationDAO", sql, ps -> {
             ps.setInt(1, idGroup);
             ps.setInt(2, idInvited);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt(1) > 0;
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupInvitationDAO] Error al verificar invitación: " + e.getMessage());
-        }
-        return false;
+        });
     }
 
     /**
@@ -67,7 +44,6 @@ public class GroupInvitationDAO extends DatabaseConnection {
      * del creador para mostrar "X te invitó a Y" (RQF30, RQNF58/60).
      */
     public List<GroupInvitation> getPendingInvitationsByUser(int idInvited) {
-        List<GroupInvitation> invitations = new ArrayList<>();
         String sql
                 = "SELECT gi.id_invitation, gi.status, "
                 + "       g.id_group, g.title, "
@@ -76,22 +52,14 @@ public class GroupInvitationDAO extends DatabaseConnection {
                 + "JOIN chat_groups g ON gi.id_group = g.id_group "
                 + "JOIN users o ON g.id_owner = o.id_user "
                 + "WHERE gi.id_invited = ? AND gi.status = 'PENDING'";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idInvited);
-            ResultSet rs = ps.executeQuery();
-            while (rs.next()) {
-                Group g = new Group(rs.getInt("id_group"), rs.getString("title"));
-                User owner = new User(rs.getInt("owner_id"), rs.getString("owner_name"),
-                        rs.getString("owner_email"), false, null);
-                invitations.add(new GroupInvitation(
-                        rs.getInt("id_invitation"), g, owner, null,
-                        RequestStatus.valueOf(rs.getString("status"))));
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupInvitationDAO] Error al obtener invitaciones del usuario: " + e.getMessage());
-        }
-        return invitations;
+        return Sql.queryList("GroupInvitationDAO", sql, ps -> ps.setInt(1, idInvited), rs -> {
+            Group g = new Group(rs.getInt("id_group"), rs.getString("title"));
+            User owner = new User(rs.getInt("owner_id"), rs.getString("owner_name"),
+                    rs.getString("owner_email"), false, null);
+            return new GroupInvitation(
+                    rs.getInt("id_invitation"), g, owner, null,
+                    RequestStatus.valueOf(rs.getString("status")));
+        });
     }
 
     /**
@@ -99,44 +67,26 @@ public class GroupInvitationDAO extends DatabaseConnection {
      * para que el grupo muestre a quién se invitó y en qué estado (RQF31/RQNF63).
      */
     public List<GroupInvitation> getInvitationsByGroup(int idGroup) {
-        List<GroupInvitation> invitations = new ArrayList<>();
         String sql
                 = "SELECT gi.id_invitation, gi.status, "
                 + "       u.id_user, u.name, u.email, u.is_connected, u.last_access "
                 + "FROM group_invitations gi "
                 + "JOIN users u ON gi.id_invited = u.id_user "
                 + "WHERE gi.id_group = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idGroup);
-            ResultSet rs = ps.executeQuery();
-            while (rs.next()) {
-                User invited = new User(rs.getInt("id_user"), rs.getString("name"),
-                        rs.getString("email"), rs.getBoolean("is_connected"), rs.getString("last_access"));
-                invitations.add(new GroupInvitation(
-                        rs.getInt("id_invitation"), null, null, invited,
-                        RequestStatus.valueOf(rs.getString("status"))));
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupInvitationDAO] Error al obtener invitaciones del grupo: " + e.getMessage());
-        }
-        return invitations;
+        return Sql.queryList("GroupInvitationDAO", sql, ps -> ps.setInt(1, idGroup), rs -> {
+            User invited = new User(rs.getInt("id_user"), rs.getString("name"),
+                    rs.getString("email"), rs.getBoolean("is_connected"), rs.getString("last_access"));
+            return new GroupInvitation(
+                    rs.getInt("id_invitation"), null, null, invited,
+                    RequestStatus.valueOf(rs.getString("status")));
+        });
     }
 
     /** Devuelve {idGroup, idInvited} de una invitación, o null. */
     public int[] getInvitationTarget(int idInvitation) {
         String sql = "SELECT id_group, id_invited FROM group_invitations WHERE id_invitation = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idInvitation);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return new int[]{rs.getInt("id_group"), rs.getInt("id_invited")};
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupInvitationDAO] Error al obtener objetivo de invitación: " + e.getMessage());
-        }
-        return null;
+        return Sql.query("GroupInvitationDAO", sql, ps -> ps.setInt(1, idInvitation),
+                rs -> rs.next() ? new int[]{rs.getInt("id_group"), rs.getInt("id_invited")} : null, null);
     }
 
     public void accept(int idInvitation) {
@@ -149,71 +99,37 @@ public class GroupInvitationDAO extends DatabaseConnection {
 
     private void updateStatus(int idInvitation, String status) {
         String sql = "UPDATE group_invitations SET status = ? WHERE id_invitation = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        Sql.update("GroupInvitationDAO", sql, ps -> {
             ps.setString(1, status);
             ps.setInt(2, idInvitation);
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            System.out.println("[GroupInvitationDAO] Error al actualizar estado: " + e.getMessage());
-        }
+        });
     }
 
     /** Cuenta invitaciones PENDING del grupo (para la regla de permanencia). */
     public int countPending(int idGroup) {
         String sql = "SELECT COUNT(*) FROM group_invitations WHERE id_group = ? AND status = 'PENDING'";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idGroup);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt(1);
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupInvitationDAO] Error al contar pendientes: " + e.getMessage());
-        }
-        return 0;
+        return Sql.queryInt("GroupInvitationDAO", sql, ps -> ps.setInt(1, idGroup), 0);
     }
 
     /** Ids de usuarios con invitación (cualquier estado) a un grupo: para notificar eliminación. */
     public List<Integer> getInvitedUserIds(int idGroup) {
-        List<Integer> ids = new ArrayList<>();
         String sql = "SELECT id_invited FROM group_invitations WHERE id_group = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idGroup);
-            ResultSet rs = ps.executeQuery();
-            while (rs.next()) {
-                ids.add(rs.getInt("id_invited"));
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupInvitationDAO] Error al obtener invitados: " + e.getMessage());
-        }
-        return ids;
+        return Sql.queryList("GroupInvitationDAO", sql, ps -> ps.setInt(1, idGroup),
+                rs -> rs.getInt("id_invited"));
     }
 
     /** Elimina la invitación de un usuario a un grupo (al abandonar). */
     public void removeInvitation(int idGroup, int idInvited) {
         String sql = "DELETE FROM group_invitations WHERE id_group = ? AND id_invited = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        Sql.update("GroupInvitationDAO", sql, ps -> {
             ps.setInt(1, idGroup);
             ps.setInt(2, idInvited);
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            System.out.println("[GroupInvitationDAO] Error al eliminar invitación: " + e.getMessage());
-        }
+        });
     }
 
     /** Elimina todas las invitaciones de un grupo (al eliminar el grupo). */
     public void deleteByGroup(int idGroup) {
         String sql = "DELETE FROM group_invitations WHERE id_group = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idGroup);
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            System.out.println("[GroupInvitationDAO] Error al eliminar invitaciones del grupo: " + e.getMessage());
-        }
+        Sql.update("GroupInvitationDAO", sql, ps -> ps.setInt(1, idGroup));
     }
 }
