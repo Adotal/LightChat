@@ -24,11 +24,7 @@ import java.util.List;
  *  id_friendship (PK), id_sender (FK users), id_receiver (FK users),
  *  created_at (timestamp), status ENUM(PENDING, APPROVED, DENIED)
  */
-public class FriendshipDAO extends DatabaseConnection {
-
-    public FriendshipDAO() {
-        super();
-    }
+public class FriendshipDAO {
 
     // Crear --------------------------------------------------------------
     /*
@@ -51,7 +47,8 @@ public class FriendshipDAO extends DatabaseConnection {
 
         String sql = "INSERT INTO friendships (id_sender, id_receiver, status) "
                 + "VALUES (?, ?, 'PENDING')";
-        try (PreparedStatement ps = getCon().prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             ps.setInt(1, idSender);
             ps.setInt(2, idReceiver);
             int affected = ps.executeUpdate();
@@ -92,7 +89,8 @@ public class FriendshipDAO extends DatabaseConnection {
         String sql = "SELECT id_friendship FROM friendships "
                 + "WHERE id_sender = ? AND id_receiver = ? "
                 + "ORDER BY id_friendship DESC LIMIT 1";
-        try (PreparedStatement ps = getCon().prepareStatement(sql)) {
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idSender);
             ps.setInt(2, idReceiver);
             try (ResultSet rs = ps.executeQuery()) {
@@ -127,23 +125,24 @@ public class FriendshipDAO extends DatabaseConnection {
                 + "WHERE (f.id_sender = ? OR f.id_receiver = ?) "
                 + "  AND f.status = 'APPROVED'";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             for (int i = 1; i <= 5; i++) {
                 ps.setInt(i, idUser);
             }
             ps.setInt(6, idUser);
             ps.setInt(7, idUser);
 
-            ResultSet rs = ps.executeQuery();
-            while (rs.next()) {
-                friends.add(new User(
-                        rs.getInt("id_user"),
-                        rs.getString("name"),
-                        rs.getString("email"),
-                        rs.getBoolean("is_connected"),
-                        rs.getString("last_access")
-                ));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    friends.add(new User(
+                            rs.getInt("id_user"),
+                            rs.getString("name"),
+                            rs.getString("email"),
+                            rs.getBoolean("is_connected"),
+                            rs.getString("last_access")
+                    ));
+                }
             }
         } catch (SQLException e) {
             System.out.println("[FriendshipDAO] Error al obtener amigos: " + e.getMessage());
@@ -165,25 +164,25 @@ public class FriendshipDAO extends DatabaseConnection {
                 + "JOIN users u ON f.id_sender = u.id_user "
                 + "WHERE f.id_receiver = ? AND f.status = 'PENDING'";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idReceiver);
-            ResultSet rs = ps.executeQuery();
-
-            while (rs.next()) {
-                User sender = new User(
-                        rs.getInt("id_user"),
-                        rs.getString("name"),
-                        rs.getString("email"),
-                        rs.getBoolean("is_connected"),
-                        rs.getString("last_access")
-                );
-                requests.add(new FriendRequest(
-                        rs.getInt("id_friendship"),
-                        sender,
-                        null,
-                        RequestStatus.PENDING
-                ));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    User sender = new User(
+                            rs.getInt("id_user"),
+                            rs.getString("name"),
+                            rs.getString("email"),
+                            rs.getBoolean("is_connected"),
+                            rs.getString("last_access")
+                    );
+                    requests.add(new FriendRequest(
+                            rs.getInt("id_friendship"),
+                            sender,
+                            null,
+                            RequestStatus.PENDING
+                    ));
+                }
             }
         } catch (SQLException e) {
             System.out.println("[FriendshipDAO] Error al obtener solicitudes pendientes: " + e.getMessage());
@@ -206,25 +205,25 @@ public class FriendshipDAO extends DatabaseConnection {
                 + "JOIN users u ON f.id_receiver = u.id_user "
                 + "WHERE f.id_sender = ?";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idSender);
-            ResultSet rs = ps.executeQuery();
-
-            while (rs.next()) {
-                User target = new User(
-                        rs.getInt("id_user"),
-                        rs.getString("name"),
-                        rs.getString("email"),
-                        rs.getBoolean("is_connected"),
-                        rs.getString("last_access")
-                );
-                requests.add(new FriendRequest(
-                        rs.getInt("id_friendship"),
-                        null,
-                        target,
-                        RequestStatus.valueOf(rs.getString("status"))
-                ));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    User target = new User(
+                            rs.getInt("id_user"),
+                            rs.getString("name"),
+                            rs.getString("email"),
+                            rs.getBoolean("is_connected"),
+                            rs.getString("last_access")
+                    );
+                    requests.add(new FriendRequest(
+                            rs.getInt("id_friendship"),
+                            null,
+                            target,
+                            RequestStatus.valueOf(rs.getString("status"))
+                    ));
+                }
             }
         } catch (SQLException e) {
             System.out.println("[FriendshipDAO] Error al obtener solicitudes enviadas: " + e.getMessage());
@@ -242,15 +241,16 @@ public class FriendshipDAO extends DatabaseConnection {
                 + "    OR (id_sender = ? AND id_receiver = ?)) "
                 + "  AND status = 'APPROVED'";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idUser1);
             ps.setInt(2, idUser2);
             ps.setInt(3, idUser2);
             ps.setInt(4, idUser1);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt(1) > 0;
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt(1) > 0;
+                }
             }
         } catch (SQLException e) {
             System.out.println("[FriendshipDAO] Error al verificar amistad: " + e.getMessage());
@@ -268,15 +268,16 @@ public class FriendshipDAO extends DatabaseConnection {
                 + "WHERE (id_sender = ? AND id_receiver = ?) "
                 + "   OR (id_sender = ? AND id_receiver = ?)";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idSender);
             ps.setInt(2, idReceiver);
             ps.setInt(3, idReceiver);
             ps.setInt(4, idSender);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt(1) > 0;
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt(1) > 0;
+                }
             }
         } catch (SQLException e) {
             System.out.println("[FriendshipDAO] Error al verificar solicitud existente: " + e.getMessage());
@@ -290,12 +291,13 @@ public class FriendshipDAO extends DatabaseConnection {
      */
     public int[] getUsersOfRequest(int idFriendship) {
         String sql = "SELECT id_sender, id_receiver FROM friendships WHERE id_friendship = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idFriendship);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return new int[]{rs.getInt("id_sender"), rs.getInt("id_receiver")};
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return new int[]{rs.getInt("id_sender"), rs.getInt("id_receiver")};
+                }
             }
         } catch (SQLException e) {
             System.out.println("[FriendshipDAO] Error al obtener usuarios de la solicitud: " + e.getMessage());
@@ -316,8 +318,8 @@ public class FriendshipDAO extends DatabaseConnection {
 
     private void updateStatus(int idFriendship, String newStatus) {
         String sql = "UPDATE friendships SET status = ? WHERE id_friendship = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setString(1, newStatus);
             ps.setInt(2, idFriendship);
             ps.executeUpdate();
@@ -329,8 +331,8 @@ public class FriendshipDAO extends DatabaseConnection {
     // Eliminar -----------------------------------------------------------
     public void deleteFriendship(int idFriendship) {
         String sql = "DELETE FROM friendships WHERE id_friendship = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idFriendship);
             int rows = ps.executeUpdate();
             System.out.println("[FriendshipDAO] Amistad " + idFriendship

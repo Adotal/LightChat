@@ -9,23 +9,20 @@ import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
 
-public class ConversationDAO extends DatabaseConnection {
-
-    public ConversationDAO() {
-        super();
-    }
+public class ConversationDAO {
 
     // Creacion ----------------------------------------------------------
     // Crea conversación directa TEMP o FRIEND, devuelve el id generado.
     public int createDirectConversation(String type) {
         String sql = "INSERT INTO conversations (id_group, type, last_seen) VALUES (NULL, ?, NOW())";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, type);
             ps.executeUpdate();
-            ResultSet keys = ps.getGeneratedKeys();
-            if (keys.next()) {
-                return keys.getInt(1);
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (keys.next()) {
+                    return keys.getInt(1);
+                }
             }
         } catch (SQLException e) {
             System.out.println("[ConversationDAO] Error al crear conversación directa: " + e.getMessage());
@@ -36,13 +33,14 @@ public class ConversationDAO extends DatabaseConnection {
     // Crea conversación de grupo (tipo GROUP) ligada a un id_group.
     public int createGroupConversation(int idGroup) {
         String sql = "INSERT INTO conversations (id_group, type, last_seen) VALUES (?, 'GROUP', NOW())";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             ps.setInt(1, idGroup);
             ps.executeUpdate();
-            ResultSet keys = ps.getGeneratedKeys();
-            if (keys.next()) {
-                return keys.getInt(1);
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (keys.next()) {
+                    return keys.getInt(1);
+                }
             }
         } catch (SQLException e) {
             System.out.println("[ConversationDAO] Error al crear conversación de grupo: " + e.getMessage());
@@ -62,13 +60,14 @@ public class ConversationDAO extends DatabaseConnection {
                 + "GROUP BY c.id_conversation "
                 + "HAVING COUNT(DISTINCT mc.id_user) = 2";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idUser1);
             ps.setInt(2, idUser2);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt("id_conversation");
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt("id_conversation");
+                }
             }
         } catch (SQLException e) {
             System.out.println("[ConversationDAO] Error al buscar conversación por usuarios: " + e.getMessage());
@@ -89,14 +88,15 @@ public class ConversationDAO extends DatabaseConnection {
                 + "GROUP BY c.id_conversation "
                 + "HAVING COUNT(DISTINCT mc.id_user) = 2";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idUser1);
             ps.setInt(2, idUser2);
             ps.setString(3, type);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt("id_conversation");
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt("id_conversation");
+                }
             }
         } catch (SQLException e) {
             System.out.println("[ConversationDAO] Error al buscar conversación por usuarios y tipo: " + e.getMessage());
@@ -107,12 +107,13 @@ public class ConversationDAO extends DatabaseConnection {
     // Devuelve el tipo (TEMP, FRIEND, GROUP) de una conversación.
     public String getConversationType(int idConversation) {
         String sql = "SELECT type FROM conversations WHERE id_conversation = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idConversation);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getString("type");
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getString("type");
+                }
             }
         } catch (SQLException e) {
             System.out.println("[ConversationDAO] Error al obtener tipo de conversación: " + e.getMessage());
@@ -123,12 +124,13 @@ public class ConversationDAO extends DatabaseConnection {
     // Devuelve el id de la conversación de un grupo; -1 si no existe.
     public int getConversationIdByGroup(int idGroup) {
         String sql = "SELECT id_conversation FROM conversations WHERE id_group = ? AND type = 'GROUP'";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idGroup);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt("id_conversation");
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt("id_conversation");
+                }
             }
         } catch (SQLException e) {
             System.out.println("[ConversationDAO] Error al buscar conversación de grupo: " + e.getMessage());
@@ -148,13 +150,14 @@ public class ConversationDAO extends DatabaseConnection {
                 + "FROM conversations c "
                 + "JOIN conversation_members mc ON c.id_conversation = mc.id_conversation "
                 + "WHERE mc.id_user = ? AND c.type = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idUser);
             ps.setString(2, type);
-            ResultSet rs = ps.executeQuery();
-            while (rs.next()) {
-                ids.add(rs.getInt("id_conversation"));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ids.add(rs.getInt("id_conversation"));
+                }
             }
         } catch (SQLException e) {
             System.out.println("[ConversationDAO] Error al obtener conversaciones por tipo: " + e.getMessage());
@@ -165,8 +168,8 @@ public class ConversationDAO extends DatabaseConnection {
     // Actualiza last_seen al momento actual (ordena chats por recencia).
     public void updateLastSeen(int idConversation) {
         String sql = "UPDATE conversations SET last_seen = NOW() WHERE id_conversation = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idConversation);
             ps.executeUpdate();
         } catch (SQLException e) {
@@ -178,8 +181,8 @@ public class ConversationDAO extends DatabaseConnection {
     // conservando el historial.
     public void promoteToFriend(int idConversation) {
         String sql = "UPDATE conversations SET type = 'FRIEND' WHERE id_conversation = ? AND type = 'TEMP'";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idConversation);
             ps.executeUpdate();
         } catch (SQLException e) {
@@ -194,25 +197,36 @@ public class ConversationDAO extends DatabaseConnection {
         String deleteMembers = "DELETE FROM conversation_members WHERE id_conversation = ?";
         String deleteConv = "DELETE FROM conversations WHERE id_conversation = ?";
 
-        try {
-            getCon().setAutoCommit(false);
-            try (
-                    PreparedStatement s1 = getCon().prepareStatement(deleteMsgs);
-                    PreparedStatement s2 = getCon().prepareStatement(deleteMembers);
-                    PreparedStatement s3 = getCon().prepareStatement(deleteConv)) {
-                s1.setInt(1, idConversation);
-                s1.executeUpdate();
-                s2.setInt(1, idConversation);
-                s2.executeUpdate();
-                s3.setInt(1, idConversation);
-                s3.executeUpdate();
-                getCon().commit();
-                System.out.println("[ConversationDAO] Conversación " + idConversation + " eliminada completamente.");
+        try (Connection con = DatabaseConnection.getConnection()) {
+            try {
+                con.setAutoCommit(false);
+                try (PreparedStatement s1 = con.prepareStatement(deleteMsgs);
+                        PreparedStatement s2 = con.prepareStatement(deleteMembers);
+                        PreparedStatement s3 = con.prepareStatement(deleteConv)) {
+                    s1.setInt(1, idConversation);
+                    s1.executeUpdate();
+                    s2.setInt(1, idConversation);
+                    s2.executeUpdate();
+                    s3.setInt(1, idConversation);
+                    s3.executeUpdate();
+                    con.commit();
+                    System.out.println("[ConversationDAO] Conversación " + idConversation + " eliminada completamente.");
+                } catch (SQLException e) {
+                    try {
+                        con.rollback();
+                    } catch (SQLException rollbackEx) {
+                        System.out.println("[ConversationDAO] Error en rollback: " + rollbackEx.getMessage());
+                    }
+                    System.out.println("[ConversationDAO] Error al eliminar conversación, rollback aplicado: " + e.getMessage());
+                } finally {
+                    try {
+                        con.setAutoCommit(true);
+                    } catch (SQLException autoCommitEx) {
+                        System.out.println("[ConversationDAO] Error restaurando autoCommit: " + autoCommitEx.getMessage());
+                    }
+                }
             } catch (SQLException e) {
-                getCon().rollback();
-                System.out.println("[ConversationDAO] Error al eliminar conversación, rollback aplicado: " + e.getMessage());
-            } finally {
-                getCon().setAutoCommit(true);
+                System.out.println("[ConversationDAO] Error de conexión: " + e.getMessage());
             }
         } catch (SQLException e) {
             System.out.println("[ConversationDAO] Error de conexión: " + e.getMessage());

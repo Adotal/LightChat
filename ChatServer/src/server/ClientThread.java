@@ -11,10 +11,18 @@ import dao.GroupDAO;
 import dao.GroupInvitationDAO;
 import dao.MessageDAO;
 import dao.UserDAO;
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import model.FriendRequest;
 import model.Group;
 import model.GroupInvitation;
@@ -33,8 +41,20 @@ public class ClientThread implements Runnable {
     private final JavaServer server;
 
 // Class-level properties to allow external threads to message this client
-    private java.io.PrintWriter out;
-    private String userEmail = null;
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final int MAX_OUTBOX = 512;
+
+    // Cola de salida acotada + un único escritor por cliente: el hilo lector y
+    // los broadcasts nunca bloquean E/S de socket; un cliente lento se expulsa
+    // al llenarse su cola sin afectar a los demás.
+    private final ReentrantLock outLock = new ReentrantLock();
+    private final Condition outAvailable = outLock.newCondition();
+    private final ArrayDeque<String> outQueue = new ArrayDeque<>();
+    private List<User> pendingUserList = null;
+    private volatile boolean outboxOpen = false;
+    private volatile boolean connectionClosed = false;
+    private Thread writerThread;
+    private volatile String userEmail = null;
 
     public ClientThread(Socket client, int clientId, JavaServer server) {
         this.client = client;
@@ -46,43 +66,161 @@ public class ClientThread implements Runnable {
     public int getId() {
         return clientId;
     }
-    
-    public String getEmail(){
+
+    public String getEmail() {
         return this.userEmail;
     }
 
-    // Public helper to securely push raw text down this specific socket
-    public synchronized void sendMessage(String msg) {
-        if (out != null) {
-            out.println(msg);
+    private void startWriter() {
+        outLock.lock();
+        try {
+            outboxOpen = true;
+            outAvailable.signalAll();
+        } finally {
+            outLock.unlock();
+        }
+        writerThread = Thread.ofVirtual().name("writer-" + clientId).start(this::writerLoop);
+    }
+
+    private void writerLoop() {
+        try (BufferedWriter writer = new BufferedWriter(
+                new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8))) {
+            while (true) {
+                String msg = null;
+                List<User> usersSnapshot = null;
+                outLock.lock();
+                try {
+                    while (outboxOpen && outQueue.isEmpty() && pendingUserList == null) {
+                        outAvailable.await();
+                    }
+                    if (!outboxOpen) {
+                        break;
+                    }
+                    if (!outQueue.isEmpty()) {
+                        msg = outQueue.pollFirst();
+                    } else {
+                        usersSnapshot = pendingUserList;
+                        pendingUserList = null;
+                    }
+                } finally {
+                    outLock.unlock();
+                }
+
+                if (usersSnapshot != null) {
+                    String email = this.userEmail;
+                    if (email != null) {
+                        msg = buildUserListJson(usersSnapshot, email);
+                    }
+                }
+                if (msg != null) {
+                    writer.write(msg);
+                    writer.write('\n');
+                    writer.flush();
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            if (!connectionClosed) {
+                server.writeConsole("[Cliente #" + clientId + "] Error escribiendo al cliente: " + e.getMessage());
+            }
+        } finally {
+            abortConnection();
         }
     }
 
-    // Self-contained method to fetch and send the updated list to this client
-    public void sendUserListUpdate() {
-
-        if (this.userEmail == null) {
-            return; // Do not send updates to clients still on the login screen
-        }
+    private String buildUserListJson(List<User> allUsers, String selfEmail) {
         try {
-
-            System.out.println("[SENT:] " + this.userEmail);
-
-            ObjectMapper mapper = new ObjectMapper();
-            UserDAO userDAO = new UserDAO();
-            ArrayList<User> activeUsers = userDAO.getAllUsersNotEmail(this.userEmail);
-
-            for (User u : activeUsers) {
-                u.setPassword(null); // Security erasure
+            ArrayList<User> filtered = new ArrayList<>(allUsers.size());
+            for (User u : allUsers) {
+                if (u.getEmail() != null && !u.getEmail().equals(selfEmail)) {
+                    filtered.add(u);
+                }
             }
-
-            ObjectNode response = mapper.createObjectNode();
+            ObjectNode response = MAPPER.createObjectNode();
             response.put("type", "UPDATE_USERS_LIST");
-            response.set("users", mapper.valueToTree(activeUsers));
-
-            sendMessage(mapper.writeValueAsString(response));
+            response.set("users", MAPPER.valueToTree(filtered));
+            return MAPPER.writeValueAsString(response);
         } catch (Exception e) {
-            server.writeConsole("[Cliente #" + clientId + "] Error processing broadcast update: " + e.getMessage());
+            server.writeConsole("[Cliente #" + clientId + "] Error serializando lista de usuarios: " + e.getMessage());
+            return null;
+        }
+    }
+
+    // Public helper: encola el mensaje para el escritor dedicado de este socket.
+    public void sendMessage(String msg) {
+        if (msg == null) {
+            return;
+        }
+        boolean overflow = false;
+        outLock.lock();
+        try {
+            if (!outboxOpen) {
+                return;
+            }
+            if (outQueue.size() >= MAX_OUTBOX) {
+                overflow = true;
+            } else {
+                outQueue.addLast(msg);
+                outAvailable.signalAll();
+            }
+        } finally {
+            outLock.unlock();
+        }
+        if (overflow) {
+            server.writeConsole("[Cliente #" + clientId + "] Cola de salida llena (" + MAX_OUTBOX
+                    + "); desconectando cliente lento.");
+            abortConnection();
+        }
+    }
+
+    // Coalesce: si hay varias actualizaciones pendientes, solo se envía la última.
+    public void enqueueUserListUpdate(List<User> allUsers) {
+        if (allUsers == null || userEmail == null) {
+            return;
+        }
+        outLock.lock();
+        try {
+            if (!outboxOpen) {
+                return;
+            }
+            pendingUserList = allUsers;
+            outAvailable.signalAll();
+        } finally {
+            outLock.unlock();
+        }
+    }
+
+    private void closeOutbox() {
+        outLock.lock();
+        try {
+            outboxOpen = false;
+            outQueue.clear();
+            pendingUserList = null;
+            outAvailable.signalAll();
+        } finally {
+            outLock.unlock();
+        }
+        Thread writer = writerThread;
+        if (writer != null) {
+            writer.interrupt();
+        }
+    }
+
+    private void abortConnection() {
+        connectionClosed = true;
+        try {
+            client.close();
+        } catch (IOException ignored) {
+        }
+        outLock.lock();
+        try {
+            outboxOpen = false;
+            outQueue.clear();
+            pendingUserList = null;
+            outAvailable.signalAll();
+        } finally {
+            outLock.unlock();
         }
     }
 
@@ -92,19 +230,21 @@ public class ClientThread implements Runnable {
         String ip = client.getRemoteSocketAddress().toString();
         server.writeConsole("[Cliente #" + clientId + "] CONNECTED from " + ip);
 
-        ObjectMapper mapper = new ObjectMapper();
+        try {
+            client.setKeepAlive(true);
+            client.setTcpNoDelay(true);
+        } catch (Exception ex) {
+            server.writeConsole("[Cliente #" + clientId + "] No se pudieron ajustar opciones de socket: " + ex.getMessage());
+        }
 
-        // BufferedReader y PrintWriter para manejar líneas completas de texto
+        ObjectMapper mapper = MAPPER;
+        startWriter();
+
+        // Un solo lector y un escritor dedicado (sin dos PrintWriter sobre el mismo socket)
         try (
                 java.io.BufferedReader reader = new java.io.BufferedReader(
                         new java.io.InputStreamReader(client.getInputStream(), java.nio.charset.StandardCharsets.UTF_8)
-                ); java.io.PrintWriter out = new java.io.PrintWriter(
-                        new java.io.OutputStreamWriter(client.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8), true
                 )) {
-            // Initialize class field writer
-            this.out = new java.io.PrintWriter(
-                    new java.io.OutputStreamWriter(client.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8), true
-            );
             String receivedData;
 
             // readLine() se pausa automáticamente hasta recibir un '\n'. 
@@ -140,6 +280,7 @@ public class ClientThread implements Runnable {
 //                                retrievedUser.setIsConnected(true);
                                 // Save current email status & tell server to update everyone
                                 this.userEmail = emailReq;
+                                server.registerClientEmail(emailReq, this);
 
                                 // Clear the password for security before sending it over the network
                                 retrievedUser.setPassword(null);
@@ -153,7 +294,7 @@ public class ClientThread implements Runnable {
 
                                 // Convert the entire object node to a string and send it
                                 String jsonResponse = mapper.writeValueAsString(responseNode);
-                                out.println(jsonResponse);
+                                sendMessage(jsonResponse);
 
                                 // Notify all clients of the new online state
                                 server.broadcastUserStatus();
@@ -161,7 +302,7 @@ public class ClientThread implements Runnable {
                             } else {
                                 // Registro de intento de autenticación fallido (RQF11/RQNF15)
                                 server.logEvent("AUTH_FAILURE", "Intento de inicio de sesión fallido para " + emailReq);
-                                out.println("{\"type\": \"LOGIN_ERROR\", \"message\": \"Credenciales incorrectas\"}");
+                                sendMessage("{\"type\": \"LOGIN_ERROR\", \"message\": \"Credenciales incorrectas\"}");
                             }
                         } else if (tipo.equals("SIGNUP")) {
 
@@ -181,14 +322,14 @@ public class ClientThread implements Runnable {
                                 // If SUCCESS
                                 server.writeConsole("[Cliente #" + clientId + "] SIGNUP_SUCCESS: For " + emailReq);
                                 // Respuesta al cliente
-                                out.println("{\"type\": \"SIGNUP_SUCCESS\"}");
+                                sendMessage("{\"type\": \"SIGNUP_SUCCESS\"}");
 
                             } else {
 
                                 // If SUCCESS
                                 server.writeConsole("[Cliente #" + clientId + "] SIGNUP_ERROR: For " + emailReq);
                                 // Respuesta al cliente
-                                out.println("{\"type\": \"SIGNUP_ERROR\"}");
+                                sendMessage("{\"type\": \"SIGNUP_ERROR\"}");
 
                             }
 
@@ -206,12 +347,12 @@ public class ClientThread implements Runnable {
 
                                 server.writeConsole("[Cliente #" + clientId + "] RECOVER_PASSWORD_SUCCESS: For " + emailReq);
                                 // Respuesta al cliente (el println agrega automáticamente el \n)
-                                out.println("{\"type\": \"RECOVER_PASSWORD_SUCCESS\"}");
+                                sendMessage("{\"type\": \"RECOVER_PASSWORD_SUCCESS\"}");
 
                             } else {
 
                                 server.writeConsole("[Cliente #" + clientId + "] RECOVER_PASSWROD_ERROR: For " + emailReq);
-                                out.println("{\"type\": \"RECOVER_PASSWROD_ERROR\", \"message\": \"El usuario no existe\"}");
+                                sendMessage("{\"type\": \"RECOVER_PASSWROD_ERROR\", \"message\": \"El usuario no existe\"}");
 
                             }
 
@@ -233,10 +374,11 @@ public class ClientThread implements Runnable {
                             }
 
                             // Return success
-                            out.println("{\"type\": \"LOGOUT_SUCCESS\"}");
+                            sendMessage("{\"type\": \"LOGOUT_SUCCESS\"}");
 
                             // Clear our email reference and alert everyone they went offline
                             this.userEmail = null;
+                            server.unregisterClientEmail(emailReq, this);
                             server.broadcastUserStatus();
 
                         } else if (tipo.equals("FETCH_ALL_USERS")) {
@@ -256,7 +398,7 @@ public class ClientThread implements Runnable {
 
                             // Send it to socket
                             String rawJsonToSend = mapper.writeValueAsString(response);
-                            out.println(rawJsonToSend);
+                            sendMessage(rawJsonToSend);
                         } else if (tipo.equals("SEND_MESSAGE")) {
 
                             String chatType = rootNode.get("chat_type").asText();
@@ -299,7 +441,9 @@ public class ClientThread implements Runnable {
                                     // Persistir el mensaje en su conversación (FRIEND persiste de forma
                                     // permanente; TEMP persiste solo mientras ambos siguen en línea: se
                                     // borra al primer logout/desconexión vía cleanupTempConversations).
-                                    new MessageDAO().insertMessage(new Message(0, idConv, idSender, text, null));
+                                    if (!new MessageDAO().insertMessage(new Message(0, idConv, idSender, text, null))) {
+                                        server.writeConsole("[SERVER] Error persistiendo mensaje directo de User#" + idSender);
+                                    }
                                     convDAO.updateLastSeen(idConv);
 
                                     // Reenviar al receptor conectado (RQNF25/50)
@@ -356,16 +500,25 @@ public class ClientThread implements Runnable {
             System.getLogger(ClientThread.class.getName()).log(
                     System.Logger.Level.ERROR, "Conexión interrumpida o cliente desconectado", e);
         } finally {
+            boolean wasLoggedIn = this.userEmail != null;
+            String loggedEmail = this.userEmail;
+
+            // Cerrar el escritor dedicado y el socket para desbloquear cualquier E/S
+            closeOutbox();
+            abortConnection();
+
             // Clean up safety layer. If window closed abruptly, force DB offline status
-            if (this.userEmail != null) {
+            if (loggedEmail != null) {
+                server.unregisterClientEmail(loggedEmail, this);
+                this.userEmail = null;
                 try {
                     UserDAO userDAO = new UserDAO();
-                    userDAO.changeIsConnected(this.userEmail, false);
+                    userDAO.changeIsConnected(loggedEmail, false);
                     // Borrar conversaciones TEMP efímeras también en desconexión abrupta
                     // y avisar al otro miembro para que limpie su vista (RQNF26/27).
-                    User droppedUser = userDAO.getUserByEmail(this.userEmail);
+                    User droppedUser = userDAO.getUserByEmail(loggedEmail);
                     if (droppedUser != null) {
-                        cleanupTempConversations(droppedUser.getIdUser(), new ObjectMapper());
+                        cleanupTempConversations(droppedUser.getIdUser(), MAPPER);
                     }
                 } catch (Exception ex) {
                     server.writeConsole("Error setting database offline state on unexpected drop.");
@@ -373,8 +526,10 @@ public class ClientThread implements Runnable {
             }
             server.removeClient(clientId);
 
-            // NEW: Alert remaining users that this client left
-            server.broadcastUserStatus();
+            // Alertar solo si el cliente estaba autenticado (evita broadcasts por conexiones anónimas)
+            if (wasLoggedIn) {
+                server.broadcastUserStatus();
+            }
 
         }
     }
@@ -954,17 +1109,21 @@ public class ClientThread implements Runnable {
             int idConv = new ConversationDAO().getConversationIdByGroup(idGroup);
             if (idConv != -1) {
                 ConversationMemberDAO memberDAO = new ConversationMemberDAO();
-                java.util.Map<Integer, String> names = new java.util.HashMap<>();
+                Map<Integer, String> names = new HashMap<>();
                 for (User u : memberDAO.getMembersByConversation(idConv)) {
                     names.put(u.getIdUser(), u.getName());
                 }
+                UserDAO userDAO = new UserDAO();
                 for (Message m : new MessageDAO().getMessagesByConversation(idConv)) {
                     ObjectNode mn = mapper.createObjectNode();
                     mn.put("idSender", m.getIdSender());
                     String name = names.get(m.getIdSender());
                     if (name == null) {
-                        User s = new UserDAO().getUserById(m.getIdSender());
-                        name = (s != null) ? s.getName() : "";
+                        if (!names.containsKey(m.getIdSender())) {
+                            User s = userDAO.getUserById(m.getIdSender());
+                            names.put(m.getIdSender(), (s != null) ? s.getName() : "");
+                        }
+                        name = names.get(m.getIdSender());
                     }
                     mn.put("senderName", name);
                     mn.put("content", m.getContent());
@@ -1030,7 +1189,9 @@ public class ClientThread implements Runnable {
             }
 
             // Persistir (RQNF85/89) y actualizar recencia
-            new MessageDAO().insertMessage(new Message(0, idConv, idSender, text, null));
+            if (!new MessageDAO().insertMessage(new Message(0, idConv, idSender, text, null))) {
+                server.writeConsole("[SERVER] Error persistiendo mensaje de grupo " + idGroup + " de User#" + idSender);
+            }
             convDAO.updateLastSeen(idConv);
 
             // Distribuir a los miembros activos excepto el remitente (RQNF84/88)

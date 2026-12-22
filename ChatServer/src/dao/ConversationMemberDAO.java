@@ -11,29 +11,25 @@ import java.util.ArrayList;
 import java.util.List;
 
 // conversation_members: tabla pivote entre usuarios y conversaciones.
-public class ConversationMemberDAO extends DatabaseConnection {
-
-    public ConversationMemberDAO() {
-        super();
-    }
+public class ConversationMemberDAO {
 
     // Crear -------------------------------------------------------------
     // Añade un usuario a una conversación (evita duplicados con isMember).
     public void addMember(int idUser, int idConversation) {
-        if (isMember(idUser, idConversation)) {
-            System.out.println("[ConversationMemberDAO] Usuario " + idUser
-                    + " ya es miembro de conversación " + idConversation + ". Operación ignorada.");
-            return;
-        }
-
         String sql = "INSERT INTO conversation_members (id_user, id_conversation) VALUES (?, ?)";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idUser);
-            ps.setInt(2, idConversation);
-            ps.executeUpdate();
-            System.out.println("[ConversationMemberDAO] Usuario " + idUser
-                    + " agregado a conversación " + idConversation);
+        try (Connection con = DatabaseConnection.getConnection()) {
+            if (isMember(con, idUser, idConversation)) {
+                System.out.println("[ConversationMemberDAO] Usuario " + idUser
+                        + " ya es miembro de conversación " + idConversation + ". Operación ignorada.");
+                return;
+            }
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+                ps.setInt(1, idUser);
+                ps.setInt(2, idConversation);
+                ps.executeUpdate();
+                System.out.println("[ConversationMemberDAO] Usuario " + idUser
+                        + " agregado a conversación " + idConversation);
+            }
         } catch (SQLException e) {
             System.out.println("[ConversationMemberDAO] Error al agregar miembro: " + e.getMessage());
         }
@@ -49,18 +45,19 @@ public class ConversationMemberDAO extends DatabaseConnection {
                 + "JOIN users u ON mc.id_user = u.id_user "
                 + "WHERE mc.id_conversation = ?";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idConversation);
-            ResultSet rs = ps.executeQuery();
-            while (rs.next()) {
-                members.add(new User(
-                        rs.getInt("id_user"),
-                        rs.getString("name"),
-                        rs.getString("email"),
-                        rs.getBoolean("is_connected"),
-                        rs.getString("last_access")
-                ));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    members.add(new User(
+                            rs.getInt("id_user"),
+                            rs.getString("name"),
+                            rs.getString("email"),
+                            rs.getBoolean("is_connected"),
+                            rs.getString("last_access")
+                    ));
+                }
             }
         } catch (SQLException e) {
             System.out.println("[ConversationMemberDAO] Error al obtener miembros: " + e.getMessage());
@@ -73,12 +70,13 @@ public class ConversationMemberDAO extends DatabaseConnection {
         List<Integer> conversationIds = new ArrayList<>();
         String sql = "SELECT id_conversation FROM conversation_members WHERE id_user = ?";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idUser);
-            ResultSet rs = ps.executeQuery();
-            while (rs.next()) {
-                conversationIds.add(rs.getInt("id_conversation"));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    conversationIds.add(rs.getInt("id_conversation"));
+                }
             }
         } catch (SQLException e) {
             System.out.println("[ConversationMemberDAO] Error al obtener conversaciones del usuario: " + e.getMessage());
@@ -88,19 +86,26 @@ public class ConversationMemberDAO extends DatabaseConnection {
 
     // Verifica si un usuario ya es miembro de una conversación.
     public boolean isMember(int idUser, int idConversation) {
+        try (Connection con = DatabaseConnection.getConnection()) {
+            return isMember(con, idUser, idConversation);
+        } catch (SQLException e) {
+            System.out.println("[ConversationMemberDAO] Error al verificar membresía: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private boolean isMember(Connection con, int idUser, int idConversation) throws SQLException {
         String sql = "SELECT COUNT(*) FROM conversation_members "
                 + "WHERE id_user = ? AND id_conversation = ?";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idUser);
             ps.setInt(2, idConversation);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt(1) > 0;
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt(1) > 0;
+                }
             }
-        } catch (SQLException e) {
-            System.out.println("[ConversationMemberDAO] Error al verificar membresía: " + e.getMessage());
         }
         return false;
     }
@@ -109,12 +114,13 @@ public class ConversationMemberDAO extends DatabaseConnection {
     public int getMemberCount(int idConversation) {
         String sql = "SELECT COUNT(*) FROM conversation_members WHERE id_conversation = ?";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idConversation);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt(1);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt(1);
+                }
             }
         } catch (SQLException e) {
             System.out.println("[ConversationMemberDAO] Error al contar miembros: " + e.getMessage());
@@ -127,8 +133,8 @@ public class ConversationMemberDAO extends DatabaseConnection {
     public void removeMember(int idUser, int idConversation) {
         String sql = "DELETE FROM conversation_members WHERE id_user = ? AND id_conversation = ?";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idUser);
             ps.setInt(2, idConversation);
             int rows = ps.executeUpdate();
@@ -143,8 +149,8 @@ public class ConversationMemberDAO extends DatabaseConnection {
     public void removeAllMembers(int idConversation) {
         String sql = "DELETE FROM conversation_members WHERE id_conversation = ?";
 
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        try (Connection con = DatabaseConnection.getConnection();
+                PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, idConversation);
             int rows = ps.executeUpdate();
             System.out.println("[ConversationMemberDAO] " + rows
