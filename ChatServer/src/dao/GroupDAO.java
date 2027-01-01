@@ -1,8 +1,6 @@
 package dao;
 
-import database.DatabaseConnection;
-import java.sql.*;
-import java.util.ArrayList;
+import database.Sql;
 import java.util.List;
 import model.Group;
 
@@ -15,60 +13,28 @@ import model.Group;
  *
  * @author adotal
  */
-public class GroupDAO extends DatabaseConnection {
-
-    public GroupDAO() {
-        super();
-    }
+public class GroupDAO {
 
     /** Crea un grupo y devuelve su id único (RQNF52/54). El owner es admin (RQNF53). */
     public int createGroup(String title, int idOwner) {
         String sql = "INSERT INTO chat_groups (title, id_owner) VALUES (?, ?)";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+        return Sql.insert("GroupDAO", sql, ps -> {
             ps.setString(1, title);
             ps.setInt(2, idOwner);
-            ps.executeUpdate();
-            ResultSet keys = ps.getGeneratedKeys();
-            if (keys.next()) {
-                return keys.getInt(1);
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupDAO] Error al crear grupo: " + e.getMessage());
-        }
-        return -1;
+        });
     }
 
     /** Devuelve un grupo (id, title) o null. */
     public Group getGroup(int idGroup) {
         String sql = "SELECT id_group, title FROM chat_groups WHERE id_group = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idGroup);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return new Group(rs.getInt("id_group"), rs.getString("title"));
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupDAO] Error al obtener grupo: " + e.getMessage());
-        }
-        return null;
+        return Sql.query("GroupDAO", sql, ps -> ps.setInt(1, idGroup),
+                rs -> rs.next() ? new Group(rs.getInt("id_group"), rs.getString("title")) : null, null);
     }
 
     /** Devuelve el id del creador/admin del grupo, o -1. */
     public int getOwnerId(int idGroup) {
         String sql = "SELECT id_owner FROM chat_groups WHERE id_group = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idGroup);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt("id_owner");
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupDAO] Error al obtener owner: " + e.getMessage());
-        }
-        return -1;
+        return Sql.queryInt("GroupDAO", sql, ps -> ps.setInt(1, idGroup), -1);
     }
 
     /** Verifica si un usuario es el creador del grupo (RQNF73). */
@@ -81,25 +47,16 @@ public class GroupDAO extends DatabaseConnection {
      * invitación APPROVED (RQF33).
      */
     public List<Group> getGroupsByUser(int idUser) {
-        List<Group> groups = new ArrayList<>();
         String sql
                 = "SELECT id_group, title FROM chat_groups WHERE id_owner = ? "
                 + "UNION "
                 + "SELECT g.id_group, g.title FROM chat_groups g "
                 + "JOIN group_invitations gi ON g.id_group = gi.id_group "
                 + "WHERE gi.id_invited = ? AND gi.status = 'APPROVED'";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
+        return Sql.queryList("GroupDAO", sql, ps -> {
             ps.setInt(1, idUser);
             ps.setInt(2, idUser);
-            ResultSet rs = ps.executeQuery();
-            while (rs.next()) {
-                groups.add(new Group(rs.getInt("id_group"), rs.getString("title")));
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupDAO] Error al obtener grupos del usuario: " + e.getMessage());
-        }
-        return groups;
+        }, rs -> new Group(rs.getInt("id_group"), rs.getString("title")));
     }
 
     /**
@@ -108,17 +65,8 @@ public class GroupDAO extends DatabaseConnection {
      */
     public int countApprovedMembers(int idGroup) {
         String sql = "SELECT COUNT(*) FROM group_invitations WHERE id_group = ? AND status = 'APPROVED'";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idGroup);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getInt(1) + 1; // +1 por el creador
-            }
-        } catch (SQLException e) {
-            System.out.println("[GroupDAO] Error al contar miembros: " + e.getMessage());
-        }
-        return 0;
+        return Sql.query("GroupDAO", sql, ps -> ps.setInt(1, idGroup),
+                rs -> rs.next() ? rs.getInt(1) + 1 : 0, 0); // +1 por el creador
     }
 
     /** Devuelve true si el grupo existe. */
@@ -133,13 +81,9 @@ public class GroupDAO extends DatabaseConnection {
      */
     public void deleteGroup(int idGroup) {
         String sql = "DELETE FROM chat_groups WHERE id_group = ?";
-        try {
-            PreparedStatement ps = getCon().prepareStatement(sql);
-            ps.setInt(1, idGroup);
-            int rows = ps.executeUpdate();
+        int rows = Sql.update("GroupDAO", sql, ps -> ps.setInt(1, idGroup));
+        if (rows >= 0) {
             System.out.println("[GroupDAO] Grupo " + idGroup + " eliminado (" + rows + " fila/s).");
-        } catch (SQLException e) {
-            System.out.println("[GroupDAO] Error al eliminar grupo: " + e.getMessage());
         }
     }
 }
